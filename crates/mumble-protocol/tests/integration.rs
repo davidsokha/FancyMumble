@@ -29,8 +29,7 @@
 use std::time::Duration;
 
 use mumble_protocol::command::{
-    Authenticate, CommandAction, RequestBlob, SendTextMessage,
-    SetComment, SetSelfDeaf, SetSelfMute,
+    Authenticate, CommandAction, RequestBlob, SendTextMessage, SetComment, SetSelfDeaf, SetSelfMute,
 };
 use mumble_protocol::message::ControlMessage;
 use mumble_protocol::proto::mumble_tcp;
@@ -61,6 +60,7 @@ fn tcp_config() -> TcpConfig {
         accept_invalid_certs: true,
         client_cert_pem: None,
         client_key_pem: None,
+        connect_addr: None,
     }
 }
 
@@ -87,9 +87,7 @@ async fn ensure_server_available() -> bool {
 
 /// Helper: connect TLS + send Version + Authenticate, wait for `ServerSync`.
 /// Returns the transport and collected state.
-async fn connect_and_authenticate(
-    username: &str,
-) -> (TcpTransport, ServerState) {
+async fn connect_and_authenticate(username: &str) -> (TcpTransport, ServerState) {
     let mut transport = TcpTransport::connect(&tcp_config()).await.unwrap();
 
     // Send Version
@@ -277,9 +275,7 @@ async fn test_send_large_image_message() {
     let image_bytes = vec![0xAAu8; 512 * 1024]; // 512 KiB raw
     let base64_image = base64_encode(&image_bytes);
 
-    let html_message = format!(
-        "<img src=\"data:image/png;base64,{base64_image}\" />"
-    );
+    let html_message = format!("<img src=\"data:image/png;base64,{base64_image}\" />");
 
     let cmd = SendTextMessage {
         channel_ids: vec![0],
@@ -544,7 +540,6 @@ async fn test_server_config_has_large_limits() {
 // see proto/Mumble.proto); live-docs and other plugin-scoped features
 // travel through the generic `PluginMessage` envelope (wire ID 200)
 // routed by the server-side plugin host.
-
 
 /// When the server has a channel with a large description it sends only
 /// `description_hash` during the initial handshake.  A subsequent

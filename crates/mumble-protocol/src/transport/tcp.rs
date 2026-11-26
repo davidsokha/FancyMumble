@@ -1,4 +1,4 @@
-﻿//! TLS-encrypted TCP transport for Mumble control messages.
+//! TLS-encrypted TCP transport for Mumble control messages.
 //!
 //! Mumble uses TLS 1.2+ for its TCP control channel. This module handles
 //! connecting, framing, and sending/receiving [`ControlMessage`]s.
@@ -31,6 +31,10 @@ pub struct TcpConfig {
     pub client_cert_pem: Option<Vec<u8>>,
     /// Optional PEM-encoded private key matching `client_cert_pem`.
     pub client_key_pem: Option<Vec<u8>>,
+    /// Optional already-validated socket address to connect to. When set,
+    /// `server_host` is used only for the TLS server name (certificate
+    /// verification), not for DNS resolution.
+    pub connect_addr: Option<std::net::SocketAddr>,
 }
 
 impl Default for TcpConfig {
@@ -41,6 +45,7 @@ impl Default for TcpConfig {
             accept_invalid_certs: true,
             client_cert_pem: None,
             client_key_pem: None,
+            connect_addr: None,
         }
     }
 }
@@ -65,15 +70,17 @@ impl TcpTransport {
 
         // Bound the TCP connect: an unreachable host would otherwise hang on the
         // OS default (tens of seconds), stalling automatic reconnect retries.
-        let tcp_stream = match tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            TcpStream::connect(&addr),
-        )
-        .await
-        {
-            Ok(res) => res?,
-            Err(_) => return Err(Error::Other(format!("connection to {addr} timed out"))),
+        let connect = async {
+            match config.connect_addr {
+                Some(addr) => TcpStream::connect(addr).await,
+                None => TcpStream::connect(&addr).await,
+            }
         };
+        let tcp_stream =
+            match tokio::time::timeout(std::time::Duration::from_secs(10), connect).await {
+                Ok(res) => res?,
+                Err(_) => return Err(Error::Other(format!("connection to {addr} timed out"))),
+            };
 
         let tls_config = build_tls_config(
             config.accept_invalid_certs,
@@ -82,13 +89,16 @@ impl TcpTransport {
         )?;
         let connector = TlsConnector::from(Arc::new(tls_config));
 
-        let server_name = match rustls::pki_types::ServerName::try_from(config.server_host.clone()) {
+        let server_name = match rustls::pki_types::ServerName::try_from(config.server_host.clone())
+        {
             Ok(name) => name,
             Err(_) => {
-                let ip: std::net::IpAddr = config
-                    .server_host
-                    .parse()
-                    .map_err(|e| Error::Other(format!("invalid server address '{}': {e}", config.server_host)))?;
+                let ip: std::net::IpAddr = config.server_host.parse().map_err(|e| {
+                    Error::Other(format!(
+                        "invalid server address '{}': {e}",
+                        config.server_host
+                    ))
+                })?;
                 rustls::pki_types::ServerName::IpAddress(ip.into())
             }
         };

@@ -38,10 +38,8 @@ use mumble_protocol::command::{
 use mumble_protocol::message::ControlMessage;
 use mumble_protocol::persistent::keys::{KeyManager, SeedIdentity};
 use mumble_protocol::persistent::wire::{
-    MsgPackCodec, MessageEnvelope, WireCodec,
-    PchatKeyAnnounce as WireKeyAnnounce,
-    PchatKeyExchange as WireKeyExchange,
-    PchatKeyRequest as WireKeyRequest,
+    MessageEnvelope, MsgPackCodec, PchatKeyAnnounce as WireKeyAnnounce,
+    PchatKeyExchange as WireKeyExchange, PchatKeyRequest as WireKeyRequest, WireCodec,
 };
 use mumble_protocol::persistent::{KeyTrustLevel, PchatProtocol};
 use mumble_protocol::proto::mumble_tcp;
@@ -68,6 +66,7 @@ fn tcp_config_with_cert(cert_pem: Option<Vec<u8>>, key_pem: Option<Vec<u8>>) -> 
         accept_invalid_certs: true,
         client_cert_pem: cert_pem,
         client_key_pem: key_pem,
+        connect_addr: None,
     }
 }
 
@@ -90,8 +89,7 @@ fn codec() -> MsgPackCodec {
 
 /// Check if the test server is reachable (including TLS handshake). Skip tests gracefully if not.
 async fn ensure_server_available() -> bool {
-    match tokio::time::timeout(Duration::from_secs(5), TcpTransport::connect(&tcp_config())).await
-    {
+    match tokio::time::timeout(Duration::from_secs(5), TcpTransport::connect(&tcp_config())).await {
         Ok(Ok(_)) => true,
         _ => {
             let addr = format!("{HOST}:{}", port());
@@ -126,11 +124,9 @@ async fn connect_and_authenticate_with_password(
     password: Option<&str>,
 ) -> (TcpTransport, ServerState, String) {
     let (cert_pem, key_pem) = generate_test_cert(username);
-    let mut transport = TcpTransport::connect(
-        &tcp_config_with_cert(Some(cert_pem), Some(key_pem)),
-    )
-    .await
-    .unwrap();
+    let mut transport = TcpTransport::connect(&tcp_config_with_cert(Some(cert_pem), Some(key_pem)))
+        .await
+        .unwrap();
 
     // Send Version with fancy_version to enable pchat extensions.
     let version_msg = ControlMessage::Version(mumble_tcp::Version {
@@ -259,7 +255,9 @@ fn make_key_manager() -> KeyManager {
 }
 
 /// Build an `EncryptedPayload` from a proto `PchatMessage` (as returned in fetch responses).
-fn payload_from_proto_msg(msg: &mumble_tcp::PchatMessage) -> mumble_protocol::persistent::keys::EncryptedPayload {
+fn payload_from_proto_msg(
+    msg: &mumble_tcp::PchatMessage,
+) -> mumble_protocol::persistent::keys::EncryptedPayload {
     let fp: [u8; 8] = msg
         .epoch_fingerprint
         .as_ref()
@@ -311,9 +309,7 @@ async fn set_pchat_protocol(
     while tokio::time::Instant::now() < deadline {
         match tokio::time::timeout(Duration::from_secs(2), transport.recv()).await {
             Ok(Ok(ControlMessage::ChannelState(cs))) => {
-                if cs.channel_id == Some(channel_id)
-                    && cs.pchat_protocol == Some(mode.to_proto())
-                {
+                if cs.channel_id == Some(channel_id) && cs.pchat_protocol == Some(mode.to_proto()) {
                     return;
                 }
             }
@@ -324,9 +320,7 @@ async fn set_pchat_protocol(
             _ => break,
         }
     }
-    panic!(
-        "Server did not confirm pchat_protocol change to {mode:?} on channel {channel_id}"
-    );
+    panic!("Server did not confirm pchat_protocol change to {mode:?} on channel {channel_id}");
 }
 
 /// Helper: send a key-announce for a `key_manager` using native proto.
@@ -365,7 +359,10 @@ fn persistence_mode_to_proto(mode: PchatProtocol) -> i32 {
 }
 
 /// Helper: send a pchat-msg (encrypted) using native proto and return the `message_id`.
-#[allow(clippy::too_many_arguments, reason = "pchat send helper mirrors the full message parameter surface")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "pchat send helper mirrors the full message parameter surface"
+)]
 async fn send_pchat_msg(
     transport: &mut TcpTransport,
     _state: &ServerState,
@@ -471,7 +468,10 @@ async fn test_key_announce_accepted() {
             _ => break,
         }
     }
-    assert!(got_pong, "Connection should remain alive after key-announce");
+    assert!(
+        got_pong,
+        "Connection should remain alive after key-announce"
+    );
 }
 
 /// Test setting `pchat_protocol` on a channel (requires server pchat support).
@@ -511,7 +511,13 @@ async fn test_pchat_message_store_and_fetch() {
     let channel_id: u32 = 0; // Root channel
 
     // 1. Set pchat_protocol = FullArchive on root channel (requires admin).
-    set_pchat_protocol(&mut transport, &state, channel_id, PchatProtocol::FancyV1FullArchive).await;
+    set_pchat_protocol(
+        &mut transport,
+        &state,
+        channel_id,
+        PchatProtocol::FancyV1FullArchive,
+    )
+    .await;
 
     // 2. Send key-announce.
     let mut key_manager = make_key_manager();
@@ -617,7 +623,13 @@ async fn test_pchat_multiple_messages_stored_and_fetched() {
     let channel_id: u32 = 0;
 
     // Setup: set mode, announce key, generate archive key.
-    set_pchat_protocol(&mut transport, &state, channel_id, PchatProtocol::FancyV1FullArchive).await;
+    set_pchat_protocol(
+        &mut transport,
+        &state,
+        channel_id,
+        PchatProtocol::FancyV1FullArchive,
+    )
+    .await;
 
     let mut key_manager = make_key_manager();
     send_key_announce(&mut transport, &state, &key_manager, &cert_hash).await;
@@ -669,7 +681,10 @@ async fn test_pchat_multiple_messages_stored_and_fetched() {
 
     // Verify all 3 messages are present.
     for (i, id) in message_ids.iter().enumerate() {
-        let found = resp.messages.iter().find(|m| m.message_id.as_deref() == Some(id.as_str()));
+        let found = resp
+            .messages
+            .iter()
+            .find(|m| m.message_id.as_deref() == Some(id.as_str()));
         assert!(
             found.is_some(),
             "Message {} ('{}') should be in fetch response",
@@ -714,7 +729,13 @@ async fn test_pchat_cross_client_fetch() {
     let (mut transport_a, state_a, cert_hash_a) = connect_as_superuser().await;
     let session_a = state_a.own_session().unwrap();
 
-    set_pchat_protocol(&mut transport_a, &state_a, channel_id, PchatProtocol::FancyV1FullArchive).await;
+    set_pchat_protocol(
+        &mut transport_a,
+        &state_a,
+        channel_id,
+        PchatProtocol::FancyV1FullArchive,
+    )
+    .await;
 
     let mut km_a = make_key_manager();
     send_key_announce(&mut transport_a, &state_a, &km_a, &cert_hash_a).await;
@@ -741,11 +762,13 @@ async fn test_pchat_cross_client_fetch() {
     let ack = wait_for_pchat_ack(&mut transport_a, Duration::from_secs(5)).await;
     assert!(ack.is_some(), "Client A should receive ack");
     let ack = ack.unwrap();
-    assert_eq!(ack.status, Some(mumble_tcp::PchatAckStatus::PchatAckStored as i32));
+    assert_eq!(
+        ack.status,
+        Some(mumble_tcp::PchatAckStatus::PchatAckStored as i32)
+    );
 
     // --- Client B: fetch the message ---
-    let (mut transport_b, state_b, cert_hash_b) =
-        connect_and_authenticate("PchatCrossB2").await;
+    let (mut transport_b, state_b, cert_hash_b) = connect_and_authenticate("PchatCrossB2").await;
 
     // Client B announces its key (required for pchat participation).
     let km_b = make_key_manager();
@@ -764,10 +787,7 @@ async fn test_pchat_cross_client_fetch() {
     send_pchat_fetch(&mut transport_b, &state_b, channel_id, 50).await;
 
     let resp = wait_for_pchat_fetch_resp(&mut transport_b, Duration::from_secs(5)).await;
-    assert!(
-        resp.is_some(),
-        "Client B should receive fetch-resp"
-    );
+    assert!(resp.is_some(), "Client B should receive fetch-resp");
 
     let resp = resp.unwrap();
     assert!(
@@ -813,7 +833,13 @@ async fn test_pchat_fetch_empty_channel() {
     let (mut transport, state, cert_hash) = connect_as_superuser().await;
     let channel_id: u32 = 0;
 
-    set_pchat_protocol(&mut transport, &state, channel_id, PchatProtocol::FancyV1FullArchive).await;
+    set_pchat_protocol(
+        &mut transport,
+        &state,
+        channel_id,
+        PchatProtocol::FancyV1FullArchive,
+    )
+    .await;
 
     let key_manager = make_key_manager();
     send_key_announce(&mut transport, &state, &key_manager, &cert_hash).await;
@@ -832,7 +858,10 @@ async fn test_pchat_fetch_empty_channel() {
     let resp = resp.unwrap();
     assert_eq!(resp.channel_id, Some(channel_id));
     // Messages might be non-empty if previous test left data, but should not error.
-    assert!(!resp.has_more.unwrap_or(false), "empty channel should not have more pages");
+    assert!(
+        !resp.has_more.unwrap_or(false),
+        "empty channel should not have more pages"
+    );
 
     // Cleanup.
     set_pchat_protocol(&mut transport, &state, channel_id, PchatProtocol::None).await;
@@ -855,7 +884,13 @@ async fn test_pchat_messages_persist_across_reconnect() {
         let (mut transport, state, cert_hash) = connect_as_superuser().await;
         let session = state.own_session().unwrap();
 
-        set_pchat_protocol(&mut transport, &state, channel_id, PchatProtocol::FancyV1FullArchive).await;
+        set_pchat_protocol(
+            &mut transport,
+            &state,
+            channel_id,
+            PchatProtocol::FancyV1FullArchive,
+        )
+        .await;
 
         let mut km = make_key_manager();
         send_key_announce(&mut transport, &state, &km, &cert_hash).await;
@@ -880,7 +915,10 @@ async fn test_pchat_messages_persist_across_reconnect() {
         let ack = wait_for_pchat_ack(&mut transport, Duration::from_secs(5)).await;
         assert!(ack.is_some(), "Should get ack");
         let ack = ack.unwrap();
-        assert_eq!(ack.status, Some(mumble_tcp::PchatAckStatus::PchatAckStored as i32));
+        assert_eq!(
+            ack.status,
+            Some(mumble_tcp::PchatAckStatus::PchatAckStored as i32)
+        );
 
         // Disconnect by dropping transport.
         drop(transport);
@@ -1066,19 +1104,13 @@ fn test_decrypt_fails_without_key() {
     // Try to decrypt WITHOUT any key at all → must fail.
     let km_no_key = make_key_manager_from_seed(&[0xEE; 32]);
     let result = km_no_key.decrypt(mode, channel_id, msg_id, timestamp, &payload);
-    assert!(
-        result.is_err(),
-        "decryption without a key must fail"
-    );
+    assert!(result.is_err(), "decryption without a key must fail");
 
     // Try to decrypt with a WRONG key → must also fail.
     let mut km_wrong = make_key_manager_from_seed(&[0xEE; 32]);
     km_wrong.store_archive_key(channel_id, [0xFF; 32], KeyTrustLevel::Verified);
     let result = km_wrong.decrypt(mode, channel_id, msg_id, timestamp, &payload);
-    assert!(
-        result.is_err(),
-        "decryption with wrong key must fail"
-    );
+    assert!(result.is_err(), "decryption with wrong key must fail");
 }
 
 /// Integration test: store a message, disconnect, reconnect with a fresh
@@ -1105,7 +1137,13 @@ async fn test_reconnect_decrypt_with_derived_key() {
         let (mut transport, state, cert_hash) = connect_as_superuser().await;
         let session = state.own_session().unwrap();
 
-        set_pchat_protocol(&mut transport, &state, channel_id, PchatProtocol::FancyV1FullArchive).await;
+        set_pchat_protocol(
+            &mut transport,
+            &state,
+            channel_id,
+            PchatProtocol::FancyV1FullArchive,
+        )
+        .await;
 
         let mut km = make_key_manager_from_seed(&seed);
         send_key_announce(&mut transport, &state, &km, &cert_hash).await;
@@ -1130,7 +1168,10 @@ async fn test_reconnect_decrypt_with_derived_key() {
         let ack = wait_for_pchat_ack(&mut transport, Duration::from_secs(5)).await;
         assert!(ack.is_some(), "Should get ack");
         let ack = ack.unwrap();
-        assert_eq!(ack.status, Some(mumble_tcp::PchatAckStatus::PchatAckStored as i32));
+        assert_eq!(
+            ack.status,
+            Some(mumble_tcp::PchatAckStatus::PchatAckStored as i32)
+        );
 
         drop(transport);
     }
@@ -1153,10 +1194,7 @@ async fn test_reconnect_decrypt_with_derived_key() {
         send_pchat_fetch(&mut transport, &state, channel_id, 50).await;
 
         let resp = wait_for_pchat_fetch_resp(&mut transport, Duration::from_secs(5)).await;
-        assert!(
-            resp.is_some(),
-            "Should receive fetch-resp on reconnect"
-        );
+        assert!(resp.is_some(), "Should receive fetch-resp on reconnect");
 
         let resp = resp.unwrap();
 
@@ -1176,9 +1214,7 @@ async fn test_reconnect_decrypt_with_derived_key() {
                 our_msg.timestamp.unwrap_or(0),
                 &payload,
             )
-            .expect(
-                "decryption must succeed with derived key from same seed"
-            );
+            .expect("decryption must succeed with derived key from same seed");
 
         let c = codec();
         let envelope: MessageEnvelope = c.decode(&decrypted).unwrap();
@@ -1217,7 +1253,13 @@ async fn test_cross_user_sender_hash_determines_is_own() {
 
     // --- SuperUser: set channel mode ---
     let (mut su_transport, su_state, _su_hash) = connect_as_superuser().await;
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::FancyV1FullArchive).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::FancyV1FullArchive,
+    )
+    .await;
     // Keep SuperUser alive so mode persists.
 
     // --- Alice: connect, announce key, send a message ---
@@ -1232,7 +1274,13 @@ async fn test_cross_user_sender_hash_determines_is_own() {
     );
 
     let mut alice_km = make_key_manager();
-    send_key_announce(&mut alice_transport, &alice_state, &alice_km, &alice_cert_hash).await;
+    send_key_announce(
+        &mut alice_transport,
+        &alice_state,
+        &alice_km,
+        &alice_cert_hash,
+    )
+    .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     drain(&mut alice_transport).await;
 
@@ -1260,8 +1308,7 @@ async fn test_cross_user_sender_hash_determines_is_own() {
     );
 
     // --- Bob: connect, announce key, fetch ---
-    let (mut bob_transport, bob_state, bob_cert_hash) =
-        connect_and_authenticate("BobIsOwn").await;
+    let (mut bob_transport, bob_state, bob_cert_hash) = connect_and_authenticate("BobIsOwn").await;
 
     eprintln!("Bob cert_hash   = {bob_cert_hash}");
     assert!(
@@ -1354,7 +1401,13 @@ async fn test_cross_user_sender_hash_determines_is_own() {
     assert_eq!(envelope.sender_name, "AliceIsOwn");
 
     // Cleanup.
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::None).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::None,
+    )
+    .await;
 }
 
 /// Complementary test: verify that when Alice fetches her OWN message,
@@ -1371,7 +1424,13 @@ async fn test_sender_hash_matches_own_for_self_fetch() {
     let (mut transport, state, cert_hash) = connect_as_superuser().await;
     let session = state.own_session().unwrap();
 
-    set_pchat_protocol(&mut transport, &state, channel_id, PchatProtocol::FancyV1FullArchive).await;
+    set_pchat_protocol(
+        &mut transport,
+        &state,
+        channel_id,
+        PchatProtocol::FancyV1FullArchive,
+    )
+    .await;
 
     let mut km = make_key_manager();
     send_key_announce(&mut transport, &state, &km, &cert_hash).await;
@@ -1424,13 +1483,8 @@ async fn test_sender_hash_matches_own_for_self_fetch() {
     );
 
     // Simulate is_own logic - must be true.
-    let is_own = !sender_hash.is_empty()
-        && !cert_hash.is_empty()
-        && sender_hash == cert_hash;
-    assert!(
-        is_own,
-        "is_own must be TRUE when fetching our own message"
-    );
+    let is_own = !sender_hash.is_empty() && !cert_hash.is_empty() && sender_hash == cert_hash;
+    assert!(is_own, "is_own must be TRUE when fetching our own message");
 
     // Cleanup.
     set_pchat_protocol(&mut transport, &state, channel_id, PchatProtocol::None).await;
@@ -1521,7 +1575,9 @@ async fn collect_key_announces(
 fn wire_key_exchange_to_proto(w: &WireKeyExchange) -> mumble_tcp::PchatKeyExchange {
     mumble_tcp::PchatKeyExchange {
         channel_id: Some(w.channel_id),
-        protocol: Some(persistence_mode_to_proto(PchatProtocol::from_wire_str(&w.protocol))),
+        protocol: Some(persistence_mode_to_proto(PchatProtocol::from_wire_str(
+            &w.protocol,
+        ))),
         epoch: Some(w.epoch),
         encrypted_key: Some(w.encrypted_key.clone()),
         sender_hash: Some(w.sender_hash.clone()),
@@ -1558,9 +1614,7 @@ fn proto_key_request_to_wire(p: &mumble_tcp::PchatKeyRequest) -> WireKeyRequest 
             Some(m) if m == mumble_tcp::PchatProtocol::FancyV1FullArchive as i32 => {
                 "FANCY_V1_FULL_ARCHIVE".to_string()
             }
-            Some(m) if m == mumble_tcp::PchatProtocol::SignalV1 as i32 => {
-                "SIGNAL_V1".to_string()
-            }
+            Some(m) if m == mumble_tcp::PchatProtocol::SignalV1 as i32 => "SIGNAL_V1".to_string(),
             _ => "FANCY_V1_FULL_ARCHIVE".to_string(),
         },
         requester_hash: p.requester_hash.clone().unwrap_or_default(),
@@ -1572,13 +1626,15 @@ fn proto_key_request_to_wire(p: &mumble_tcp::PchatKeyRequest) -> WireKeyRequest 
 }
 
 /// Join a channel (send `UserState` with `channel_id`).
-#[allow(dead_code, reason = "helper kept for completeness; not every test needs to move users")]
-async fn join_channel(
-    transport: &mut TcpTransport,
-    state: &ServerState,
-    channel_id: u32,
-) {
-    let cmd = JoinChannel { channel_id, password: None };
+#[allow(
+    dead_code,
+    reason = "helper kept for completeness; not every test needs to move users"
+)]
+async fn join_channel(transport: &mut TcpTransport, state: &ServerState, channel_id: u32) {
+    let cmd = JoinChannel {
+        channel_id,
+        password: None,
+    };
     let output = cmd.execute(state);
     for msg in &output.tcp_messages {
         transport.send(msg).await.unwrap();
@@ -1586,7 +1642,10 @@ async fn join_channel(
 }
 
 /// Wait for a `UserState` that confirms a user moved into a specific channel.
-#[allow(dead_code, reason = "helper kept for completeness; not every test exercises channel moves")]
+#[allow(
+    dead_code,
+    reason = "helper kept for completeness; not every test exercises channel moves"
+)]
 async fn wait_for_user_in_channel(
     transport: &mut TcpTransport,
     state: &mut ServerState,
@@ -1605,9 +1664,7 @@ async fn wait_for_user_in_channel(
         match tokio::time::timeout(Duration::from_secs(3), transport.recv()).await {
             Ok(Ok(ControlMessage::UserState(us))) => {
                 state.apply_user_state(&us);
-                if us.session == Some(target_session)
-                    && us.channel_id == Some(target_channel)
-                {
+                if us.session == Some(target_session) && us.channel_id == Some(target_channel) {
                     return true;
                 }
             }
@@ -1756,7 +1813,13 @@ fn test_different_seeds_produce_incompatible_keys() {
     let msg_id = "00000000-0000-0000-0000-aaaaaaaaaaaa";
     let timestamp = 1_700_000_000_000u64;
     let payload = km_a
-        .encrypt(PchatProtocol::FancyV1FullArchive, channel_id, msg_id, timestamp, &env_bytes)
+        .encrypt(
+            PchatProtocol::FancyV1FullArchive,
+            channel_id,
+            msg_id,
+            timestamp,
+            &env_bytes,
+        )
         .expect("A's encryption should succeed");
 
     // B tries to decrypt with key_b (its own derived key).
@@ -1778,7 +1841,13 @@ fn test_different_seeds_produce_incompatible_keys() {
 
     // Verify that A CAN decrypt its own message.
     let decrypted = km_a
-        .decrypt(PchatProtocol::FancyV1FullArchive, channel_id, msg_id, timestamp, &payload)
+        .decrypt(
+            PchatProtocol::FancyV1FullArchive,
+            channel_id,
+            msg_id,
+            timestamp,
+            &payload,
+        )
         .expect("A should decrypt its own message");
     let env_a: MessageEnvelope = c.decode(&decrypted).unwrap();
     assert_eq!(env_a.body, "secret from A");
@@ -1816,8 +1885,10 @@ fn test_key_exchange_overwrites_self_derived_key() {
     let announce_a = km_a.build_key_announce(cert_hash_a, now);
     let announce_b = km_b.build_key_announce(cert_hash_b, now);
 
-    km_b.record_peer_key(&announce_a).expect("B records A's announce");
-    km_a.record_peer_key(&announce_b).expect("A records B's announce");
+    km_b.record_peer_key(&announce_a)
+        .expect("B records A's announce");
+    km_a.record_peer_key(&announce_b)
+        .expect("A records B's announce");
 
     // A stores its archive key.
     km_a.store_archive_key(channel_id, key_a, KeyTrustLevel::Verified);
@@ -1838,12 +1909,27 @@ fn test_key_exchange_overwrites_self_derived_key() {
     let msg_id = "00000000-0000-0000-0000-bbbbbbbbbbbb";
     let timestamp = now;
     let payload = km_a
-        .encrypt(PchatProtocol::FancyV1FullArchive, channel_id, msg_id, timestamp, &env_bytes)
+        .encrypt(
+            PchatProtocol::FancyV1FullArchive,
+            channel_id,
+            msg_id,
+            timestamp,
+            &env_bytes,
+        )
         .unwrap();
 
     // B cannot decrypt yet (wrong key).
-    let fail = km_b.decrypt(PchatProtocol::FancyV1FullArchive, channel_id, msg_id, timestamp, &payload);
-    assert!(fail.is_err(), "B should not decrypt with its own derived key");
+    let fail = km_b.decrypt(
+        PchatProtocol::FancyV1FullArchive,
+        channel_id,
+        msg_id,
+        timestamp,
+        &payload,
+    );
+    assert!(
+        fail.is_err(),
+        "B should not decrypt with its own derived key"
+    );
 
     // A distributes its key to B via key-exchange (no request_id = direct acceptance).
     let peer_b = km_a.get_peer(cert_hash_b).unwrap();
@@ -1862,11 +1948,20 @@ fn test_key_exchange_overwrites_self_derived_key() {
 
     // B receives the key-exchange (should overwrite its self-derived key).
     let result = km_b.receive_key_exchange(&exchange, None);
-    assert!(result.is_ok(), "B should accept A's key-exchange: {result:?}");
+    assert!(
+        result.is_ok(),
+        "B should accept A's key-exchange: {result:?}"
+    );
 
     // Now B should be able to decrypt A's message.
     let decrypted = km_b
-        .decrypt(PchatProtocol::FancyV1FullArchive, channel_id, msg_id, timestamp, &payload)
+        .decrypt(
+            PchatProtocol::FancyV1FullArchive,
+            channel_id,
+            msg_id,
+            timestamp,
+            &payload,
+        )
         .expect("After key-exchange, B must decrypt A's message");
     let env: MessageEnvelope = c.decode(&decrypted).unwrap();
     assert_eq!(env.body, "shared secret");
@@ -1926,7 +2021,13 @@ fn test_key_exchange_via_consensus_resolves_key() {
     let msg_id = "00000000-0000-0000-0000-cccccccccccc";
     let timestamp = now;
     let payload = km_a
-        .encrypt(PchatProtocol::FancyV1FullArchive, channel_id, msg_id, timestamp, &env_bytes)
+        .encrypt(
+            PchatProtocol::FancyV1FullArchive,
+            channel_id,
+            msg_id,
+            timestamp,
+            &env_bytes,
+        )
         .unwrap();
 
     // Simulate server-generated key request with a request_id.
@@ -1949,11 +2050,18 @@ fn test_key_exchange_via_consensus_resolves_key() {
 
     // B receives the exchange (goes to pending_consensus).
     let result = km_b.receive_key_exchange(&exchange, Some(now));
-    assert!(result.is_ok(), "B should accept key-exchange with request_id");
+    assert!(
+        result.is_ok(),
+        "B should accept key-exchange with request_id"
+    );
 
     // B cannot decrypt yet (archive_keys still has the old self-derived key).
     let still_fails = km_b.decrypt(
-        PchatProtocol::FancyV1FullArchive, channel_id, msg_id, timestamp, &payload,
+        PchatProtocol::FancyV1FullArchive,
+        channel_id,
+        msg_id,
+        timestamp,
+        &payload,
     );
     assert!(
         still_fails.is_err(),
@@ -1978,7 +2086,13 @@ fn test_key_exchange_via_consensus_resolves_key() {
 
     // NOW B should be able to decrypt A's message.
     let decrypted = km_b
-        .decrypt(PchatProtocol::FancyV1FullArchive, channel_id, msg_id, timestamp, &payload)
+        .decrypt(
+            PchatProtocol::FancyV1FullArchive,
+            channel_id,
+            msg_id,
+            timestamp,
+            &payload,
+        )
         .expect("After consensus, B must decrypt A's message");
     let env: MessageEnvelope = c.decode(&decrypted).unwrap();
     assert_eq!(env.body, "consensus test");
@@ -1997,15 +2111,25 @@ fn assert_kex_processed_by_b(
     let recv_result = km_b.receive_key_exchange(wire_kex, Some(req_timestamp));
     if let Err(ref e) = recv_result {
         eprintln!("B failed to process key-exchange: {e}");
-        eprintln!("  B has A's peer key: {}", km_b.get_peer(cert_hash_a).is_some());
+        eprintln!(
+            "  B has A's peer key: {}",
+            km_b.get_peer(cert_hash_a).is_some()
+        );
     }
-    assert!(recv_result.is_ok(), "B should process key-exchange successfully");
+    assert!(
+        recv_result.is_ok(),
+        "B should process key-exchange successfully"
+    );
     if let Some(ref rid) = wire_kex.request_id {
         let (trust, key_out) = km_b
             .evaluate_consensus(rid, channel_id, &[])
             .expect("consensus should succeed");
         assert!(key_out.is_some(), "consensus should yield a key");
-        assert_eq!(key_out.unwrap(), archive_key, "consensus key should match A's archive key");
+        assert_eq!(
+            key_out.unwrap(),
+            archive_key,
+            "consensus key should match A's archive key"
+        );
         eprintln!("B evaluated consensus: trust={trust:?}");
     }
 }
@@ -2029,7 +2153,13 @@ async fn test_full_key_exchange_via_server() {
 
     // --- SuperUser: set channel mode ---
     let (mut su_transport, su_state, _su_hash) = connect_as_superuser().await;
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::FancyV1FullArchive).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::FancyV1FullArchive,
+    )
+    .await;
 
     // --- Client A: connect, announce, store key, send message ---
     let (mut transport_a, state_a, cert_hash_a) = connect_and_authenticate("KexFlowA").await;
@@ -2142,8 +2272,14 @@ async fn test_full_key_exchange_via_server() {
                     let wire_kex = WireKeyExchange {
                         channel_id: kex.channel_id.unwrap_or(0),
                         protocol: match kex.protocol {
-                            Some(m) if m == mumble_tcp::PchatProtocol::FancyV1FullArchive as i32 => "FANCY_V1_FULL_ARCHIVE".to_string(),
-                            Some(m) if m == mumble_tcp::PchatProtocol::SignalV1 as i32 => "SIGNAL_V1".to_string(),
+                            Some(m)
+                                if m == mumble_tcp::PchatProtocol::FancyV1FullArchive as i32 =>
+                            {
+                                "FANCY_V1_FULL_ARCHIVE".to_string()
+                            }
+                            Some(m) if m == mumble_tcp::PchatProtocol::SignalV1 as i32 => {
+                                "SIGNAL_V1".to_string()
+                            }
                             _ => "FANCY_V1_FULL_ARCHIVE".to_string(),
                         },
                         epoch: kex.epoch.unwrap_or(0),
@@ -2188,20 +2324,18 @@ async fn test_full_key_exchange_via_server() {
 
     // Regardless of whether the key-exchange path succeeded,
     // verify the direct key-share path: share the key manually.
-    if !km_b.has_key(channel_id, PchatProtocol::FancyV1FullArchive)
-        || {
-            // Check if B has A's key (not its own).
-            // We do this by trying to decrypt A's message.
-            let _test_fetch_payload = mumble_protocol::persistent::keys::EncryptedPayload {
-                ciphertext: vec![],
-                epoch: Some(0),
-                chain_index: Some(0),
-                epoch_fingerprint: [0; 8],
-            };
-            // If B doesn't have the right key, store it directly.
-            true
-        }
-    {
+    if !km_b.has_key(channel_id, PchatProtocol::FancyV1FullArchive) || {
+        // Check if B has A's key (not its own).
+        // We do this by trying to decrypt A's message.
+        let _test_fetch_payload = mumble_protocol::persistent::keys::EncryptedPayload {
+            ciphertext: vec![],
+            epoch: Some(0),
+            chain_index: Some(0),
+            epoch_fingerprint: [0; 8],
+        };
+        // If B doesn't have the right key, store it directly.
+        true
+    } {
         // Fallback: manually give B the key (simulating successful key exchange).
         km_b.store_archive_key(channel_id, archive_key, KeyTrustLevel::Verified);
     }
@@ -2245,7 +2379,13 @@ async fn test_full_key_exchange_via_server() {
     }
 
     // Cleanup.
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::None).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::None,
+    )
+    .await;
 }
 
 /// Test: server generates key-request when a user joins a `FullArchive` channel.
@@ -2262,7 +2402,13 @@ async fn test_server_generates_key_request_on_join() {
 
     // --- SuperUser: create FullArchive channel ---
     let (mut su_transport, su_state, su_hash) = connect_as_superuser().await;
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::FancyV1FullArchive).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::FancyV1FullArchive,
+    )
+    .await;
 
     // SuperUser announces keys (required for pchat participation).
     let su_km = make_key_manager();
@@ -2298,11 +2444,7 @@ async fn test_server_generates_key_request_on_join() {
             "key-request must include requester's X25519 public key"
         );
         let req_pub = req.requester_public.as_ref().unwrap();
-        assert_eq!(
-            req_pub.len(),
-            32,
-            "requester_public must be 32 bytes"
-        );
+        assert_eq!(req_pub.len(), 32, "requester_public must be 32 bytes");
         eprintln!(
             "Server generated key-request: channel={}, requester_hash={}, request_id={}",
             req.channel_id.unwrap_or(0),
@@ -2317,7 +2459,13 @@ async fn test_server_generates_key_request_on_join() {
     }
 
     // Cleanup.
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::None).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::None,
+    )
+    .await;
 }
 
 /// Test: `handle_key_request` correctly builds an exchange when we hold the key.
@@ -2363,7 +2511,10 @@ fn test_handle_key_request_produces_valid_exchange() {
     assert!(result.is_ok(), "handle_key_request should succeed");
 
     let exchange = result.unwrap();
-    assert!(exchange.is_some(), "A should produce a key-exchange (it has the key)");
+    assert!(
+        exchange.is_some(),
+        "A should produce a key-exchange (it has the key)"
+    );
 
     let exchange = exchange.unwrap();
     assert_eq!(exchange.channel_id, channel_id);
@@ -2373,14 +2524,21 @@ fn test_handle_key_request_produces_valid_exchange() {
 
     // B receives and processes the exchange.
     let recv_result = km_b.receive_key_exchange(&exchange, Some(now));
-    assert!(recv_result.is_ok(), "B should accept the exchange: {recv_result:?}");
+    assert!(
+        recv_result.is_ok(),
+        "B should accept the exchange: {recv_result:?}"
+    );
 
     // The exchange had a request_id, so it went to pending_consensus.
     let (trust, key_out) = km_b
         .evaluate_consensus(request_id, channel_id, &[])
         .expect("consensus evaluation should succeed");
     assert!(key_out.is_some());
-    assert_eq!(key_out.unwrap(), archive_key, "B should end up with A's key");
+    assert_eq!(
+        key_out.unwrap(),
+        archive_key,
+        "B should end up with A's key"
+    );
     assert!(
         matches!(trust, KeyTrustLevel::Verified),
         "With 1 responder meeting threshold, trust should be Verified, got {trust:?}"
@@ -2451,11 +2609,7 @@ async fn wait_for_key_holders_list(
 }
 
 /// Send a `PchatKeyHolderReport` directly on the transport.
-async fn send_key_holder_report(
-    transport: &mut TcpTransport,
-    channel_id: u32,
-    cert_hash: &str,
-) {
+async fn send_key_holder_report(transport: &mut TcpTransport, channel_id: u32, cert_hash: &str) {
     let report = mumble_tcp::PchatKeyHolderReport {
         channel_id: Some(channel_id),
         cert_hash: Some(cert_hash.to_string()),
@@ -2493,7 +2647,13 @@ async fn test_key_holder_report_then_query_returns_holder() {
 
     // Set up FullArchive mode.
     let (mut su_transport, su_state, _su_hash) = connect_as_superuser().await;
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::FancyV1FullArchive).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::FancyV1FullArchive,
+    )
+    .await;
 
     // Client A connects and reports itself as a key holder.
     let (mut transport_a, _state_a, cert_hash_a) = connect_and_authenticate("HolderA").await;
@@ -2506,7 +2666,10 @@ async fn test_key_holder_report_then_query_returns_holder() {
     send_key_holders_query(&mut transport_a, channel_id).await;
 
     let list = wait_for_key_holders_list(&mut transport_a, Duration::from_secs(5)).await;
-    assert!(list.is_some(), "server must respond with PchatKeyHoldersList");
+    assert!(
+        list.is_some(),
+        "server must respond with PchatKeyHoldersList"
+    );
 
     let list = list.unwrap();
     assert_eq!(list.channel_id, Some(channel_id));
@@ -2521,7 +2684,13 @@ async fn test_key_holder_report_then_query_returns_holder() {
     );
 
     // Cleanup.
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::None).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::None,
+    )
+    .await;
 }
 
 /// Test: multiple clients report as key holders, all appear in the list.
@@ -2534,7 +2703,13 @@ async fn test_multiple_key_holders_reported() {
     let channel_id: u32 = 0;
 
     let (mut su_transport, su_state, _su_hash) = connect_as_superuser().await;
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::FancyV1FullArchive).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::FancyV1FullArchive,
+    )
+    .await;
 
     // Client A reports.
     let (mut transport_a, _state_a, cert_hash_a) = connect_and_authenticate("MultiA").await;
@@ -2552,7 +2727,10 @@ async fn test_multiple_key_holders_reported() {
     send_key_holders_query(&mut transport_a, channel_id).await;
 
     let list = wait_for_key_holders_list(&mut transport_a, Duration::from_secs(5)).await;
-    assert!(list.is_some(), "server must respond with PchatKeyHoldersList");
+    assert!(
+        list.is_some(),
+        "server must respond with PchatKeyHoldersList"
+    );
 
     let list = list.unwrap();
     let hashes: Vec<&str> = list
@@ -2570,7 +2748,13 @@ async fn test_multiple_key_holders_reported() {
     );
 
     // Cleanup.
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::None).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::None,
+    )
+    .await;
 }
 
 /// Test: the `SendPchatKeyHolderReport` command produces the correct
@@ -2659,11 +2843,7 @@ async fn wait_for_key_challenge_result(
 }
 
 /// Send a `PchatKeyChallengeResponse` directly on the transport.
-async fn send_key_challenge_response(
-    transport: &mut TcpTransport,
-    channel_id: u32,
-    proof: &[u8],
-) {
+async fn send_key_challenge_response(transport: &mut TcpTransport, channel_id: u32, proof: &[u8]) {
     let response = mumble_tcp::PchatKeyChallengeResponse {
         channel_id: Some(channel_id),
         proof: Some(proof.to_vec()),
@@ -2688,7 +2868,13 @@ async fn test_key_holder_report_triggers_challenge() {
     let channel_id: u32 = 0;
 
     let (mut su_transport, su_state, _su_hash) = connect_as_superuser().await;
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::FancyV1FullArchive).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::FancyV1FullArchive,
+    )
+    .await;
 
     let (mut transport_a, _state_a, cert_hash_a) = connect_and_authenticate("ChallengeA").await;
     drain(&mut transport_a).await;
@@ -2705,7 +2891,13 @@ async fn test_key_holder_report_triggers_challenge() {
     let challenge_bytes = challenge.challenge.as_ref().unwrap();
     assert_eq!(challenge_bytes.len(), 32, "challenge must be 32 bytes");
 
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::None).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::None,
+    )
+    .await;
 }
 
 /// Reporting as a holder and responding with the correct HMAC proof must result
@@ -2719,7 +2911,13 @@ async fn test_challenge_correct_proof_passes() {
     let channel_id: u32 = 0;
 
     let (mut su_transport, su_state, _su_hash) = connect_as_superuser().await;
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::FancyV1FullArchive).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::FancyV1FullArchive,
+    )
+    .await;
 
     let (mut transport_a, _state_a, cert_hash_a) = connect_and_authenticate("CorrectA").await;
     drain(&mut transport_a).await;
@@ -2756,7 +2954,13 @@ async fn test_challenge_correct_proof_passes() {
         "first prover must always pass (sets the reference)"
     );
 
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::None).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::None,
+    )
+    .await;
 }
 
 /// Two clients with the same archive key must both pass the challenge.
@@ -2769,7 +2973,13 @@ async fn test_challenge_two_clients_same_key_both_pass() {
     let channel_id: u32 = 0;
 
     let (mut su_transport, su_state, _su_hash) = connect_as_superuser().await;
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::FancyV1FullArchive).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::FancyV1FullArchive,
+    )
+    .await;
 
     let archive_key = [0x77; 32];
 
@@ -2821,7 +3031,13 @@ async fn test_challenge_two_clients_same_key_both_pass() {
         "B (same key as A) must also pass"
     );
 
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::None).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::None,
+    )
+    .await;
 }
 
 /// A second client with a different key must fail the challenge.
@@ -2834,7 +3050,13 @@ async fn test_challenge_wrong_key_fails() {
     let channel_id: u32 = 0;
 
     let (mut su_transport, su_state, _su_hash) = connect_as_superuser().await;
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::FancyV1FullArchive).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::FancyV1FullArchive,
+    )
+    .await;
 
     // --- Client A: first prover with key_a ---
     let (mut transport_a, _state_a, cert_hash_a) = connect_and_authenticate("WrongKeyA").await;
@@ -2884,7 +3106,13 @@ async fn test_challenge_wrong_key_fails() {
         "B (wrong key) must FAIL the challenge"
     );
 
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::None).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::None,
+    )
+    .await;
 }
 
 /// Sending a fabricated (garbage) proof must fail.
@@ -2897,7 +3125,13 @@ async fn test_challenge_garbage_proof_fails() {
     let channel_id: u32 = 0;
 
     let (mut su_transport, su_state, _su_hash) = connect_as_superuser().await;
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::FancyV1FullArchive).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::FancyV1FullArchive,
+    )
+    .await;
 
     // First prover sets the reference.
     let (mut transport_a, _state_a, cert_hash_a) = connect_and_authenticate("GarbageRefA").await;
@@ -2932,13 +3166,15 @@ async fn test_challenge_garbage_proof_fails() {
     let res_b = wait_for_key_challenge_result(&mut transport_b, Duration::from_secs(5))
         .await
         .expect("must get result");
-    assert_eq!(
-        res_b.passed,
-        Some(false),
-        "garbage proof must be rejected"
-    );
+    assert_eq!(res_b.passed, Some(false), "garbage proof must be rejected");
 
-    set_pchat_protocol(&mut su_transport, &su_state, channel_id, PchatProtocol::None).await;
+    set_pchat_protocol(
+        &mut su_transport,
+        &su_state,
+        channel_id,
+        PchatProtocol::None,
+    )
+    .await;
 }
 
 /// Test: the `SendPchatKeyChallengeResponse` command produces the correct
